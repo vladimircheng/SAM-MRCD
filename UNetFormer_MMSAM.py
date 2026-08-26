@@ -1,12 +1,8 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from einops import rearrange, repeat
-import numpy as np
-from timm.models.layers import DropPath, to_2tuple, trunc_normal_
-import timm
-import cv2
-import torch.autograd as autograd
+from einops import rearrange
+from timm.layers import DropPath, trunc_normal_
 import sys
 import os
 from MedSAM.models.sam import sam_model_registry
@@ -217,20 +213,6 @@ class Block(nn.Module):
 
         return x
 
-class WF_single(nn.Module):
-    def __init__(self, in_channels=128, decode_channels=128, eps=1e-8):
-        super(WF_single, self).__init__()
-        self.pre_conv = Conv(in_channels, decode_channels, kernel_size=1)
-
-        self.weights = nn.Parameter(torch.ones(2, dtype=torch.float32), requires_grad=True)
-        self.eps = eps
-        self.post_conv = ConvBNReLU(decode_channels, decode_channels, kernel_size=3)
-
-    def forward(self, x):
-        x = F.interpolate(x, scale_factor=2, mode='bilinear', align_corners=False)
-        x = self.post_conv(x)
-        return x
-    
 class WF(nn.Module):
     def __init__(self, in_channels=128, decode_channels=128, eps=1e-8):
         super(WF, self).__init__()
@@ -284,42 +266,6 @@ class SEFusion(nn.Module):
 
 
   
-class FeatureRefinementHead_single(nn.Module):
-    def __init__(self, in_channels=64, decode_channels=64):
-        super().__init__()
-        self.pre_conv = Conv(in_channels, decode_channels, kernel_size=1)
-
-        self.weights = nn.Parameter(torch.ones(2, dtype=torch.float32), requires_grad=True)
-        self.eps = 1e-8
-        self.post_conv = ConvBNReLU(decode_channels, decode_channels, kernel_size=3)
-
-        self.pa = nn.Sequential(nn.Conv2d(decode_channels, decode_channels, kernel_size=3, padding=1, groups=decode_channels),
-                                nn.Sigmoid())
-        self.ca = nn.Sequential(nn.AdaptiveAvgPool2d(1),
-                                Conv(decode_channels, decode_channels//16, kernel_size=1),
-                                nn.ReLU6(),
-                                Conv(decode_channels//16, decode_channels, kernel_size=1),
-                                nn.Sigmoid())
-
-        self.shortcut = ConvBN(decode_channels, decode_channels, kernel_size=1)
-        self.proj = SeparableConvBN(decode_channels, decode_channels, kernel_size=3)
-        self.act = nn.ReLU6()
-
-    def forward(self, x):
-        x = F.interpolate(x, scale_factor=2, mode='bilinear', align_corners=False)
-        # weights = nn.ReLU()(self.weights)
-        # fuse_weights = weights / (torch.sum(weights, dim=0) + self.eps)
-        # x = fuse_weights[0] * self.pre_conv(res) + fuse_weights[1] * x
-        x = self.post_conv(x)
-        shortcut = self.shortcut(x)
-        pa = self.pa(x) * x
-        ca = self.ca(x) * x
-        x = pa + ca
-        x = self.proj(x) + shortcut
-        x = self.act(x)
-
-        return x
-      
 class FeatureRefinementHead(nn.Module):
     def __init__(self, in_channels=64, decode_channels=64):
         super().__init__()
@@ -356,93 +302,22 @@ class FeatureRefinementHead(nn.Module):
 
         return x
 
-class AuxHead(nn.Module):
-
-    def __init__(self, in_channels=64, num_classes=8):
-        super().__init__()
-        self.conv = ConvBNReLU(in_channels, in_channels)
-        self.drop = nn.Dropout(0.1)
-        self.conv_out = Conv(in_channels, num_classes, kernel_size=1)
-
-    def forward(self, x, h, w):
-        feat = self.conv(x)
-        feat = self.drop(feat)
-        feat = self.conv_out(feat)
-        feat = F.interpolate(feat, size=(h, w), mode='bilinear', align_corners=False)
-        return feat
-
-
-class Decoder_single(nn.Module):
-    def __init__(self,
-                 encoder_channels=(64, 128, 256, 512),
-                 decode_channels=64,
-                 dropout=0.1,
-                 window_size=8,
-                 num_classes=6):
-        super(Decoder_single, self).__init__()
-
-        self.pre_conv = ConvBN(encoder_channels[-1], decode_channels, kernel_size=1)
-        self.b4 = Block(dim=decode_channels, num_heads=8, window_size=window_size)
-
-        self.b3 = Block(dim=decode_channels, num_heads=8, window_size=window_size)
-        self.p3 = WF_single(encoder_channels[-2], decode_channels)
-
-        self.b2 = Block(dim=decode_channels, num_heads=8, window_size=window_size)
-        self.p2 = WF_single(encoder_channels[-3], decode_channels)
-
-        self.p1 = FeatureRefinementHead_single(encoder_channels[-4], decode_channels)
-
-        self.segmentation_head = nn.Sequential(ConvBNReLU(decode_channels, decode_channels),
-                                               nn.Dropout2d(p=dropout, inplace=True),
-                                               Conv(decode_channels, num_classes, kernel_size=1))
-        self.init_weight()
-
-    def forward(self, res4, h, w):
-        x = self.b4(self.pre_conv(res4))
-        x = self.p3(x)
-        x = self.b3(x)
-
-        x = self.p2(x)
-        x = self.b2(x)
-
-        x = self.p1(x)
-        
-        x = self.segmentation_head(x)
-        x = F.interpolate(x, size=(h, w), mode='bilinear', align_corners=False)
-
-        return x
-
-    def init_weight(self):
-        for m in self.children():
-            if isinstance(m, nn.Conv2d):
-                nn.init.kaiming_normal_(m.weight, a=1)
-                if m.bias is not None:
-                    nn.init.constant_(m.bias, 0)
-                    
-
 class MultiModalRMSConditionedAffine(nn.Module):
     """Condition decoder features with multi-band RMS statistics from fused features."""
 
-    def __init__(
-            self,
-            channels,
-            r=2,
-            reduction=4,
-            eps=1e-8,
-    ):
+    def __init__(self, channels):
         super().__init__()
-        self.r = r
-        self.eps = eps
-        hidden_channels = max(channels // reduction, 8)
+        self.r = 2
+        self.eps = 1e-8
+        hidden_channels = max(channels // 4, 8)
         self.feature_norm = nn.GroupNorm(1, channels, affine=False)
         self.descriptor_norm = nn.Identity()
         self.condition_mlp = nn.Sequential(
-            nn.Linear(channels * 4, hidden_channels, bias=True),
+            nn.Linear(channels * 3, hidden_channels, bias=True),
             nn.GELU(),
             nn.Linear(hidden_channels, channels * 2, bias=True),
         )
         self.alpha = nn.Parameter(torch.zeros(1))
-        self.last_diagnostics = {}
 
     def three_band_masks(self, x):
         height, width = x.shape[-2:]
@@ -476,37 +351,18 @@ class MultiModalRMSConditionedAffine(nn.Module):
         low_ratio = low_rms / total
         mid_ratio = mid_rms / total
         high_ratio = high_rms / total
-        content_gap = source.mean(dim=(-2, -1))
-        descriptor = torch.cat((low_ratio, mid_ratio, high_ratio, content_gap), dim=1)
-        return descriptor, {
-            "low_rms": low_rms,
-            "mid_rms": mid_rms,
-            "high_rms": high_rms,
-            "low_ratio": low_ratio,
-            "mid_ratio": mid_ratio,
-            "high_ratio": high_ratio,
-            "content_gap": content_gap,
-        }
+        descriptor = torch.cat((low_ratio, mid_ratio, high_ratio), dim=1)
+        return descriptor
 
     def forward(self, x, source):
-        descriptor, condition_values = self.rms_condition(source)
+        descriptor = self.rms_condition(source)
         gamma_beta = self.condition_mlp(self.descriptor_norm(descriptor))
         gamma, beta = gamma_beta.chunk(2, dim=1)
         gamma = gamma.unsqueeze(-1).unsqueeze(-1)
         beta = beta.unsqueeze(-1).unsqueeze(-1)
         raw_modulation = gamma * self.feature_norm(x) + beta
         modulation = torch.tanh(raw_modulation)
-        output = x + self.alpha * modulation
-        self.last_diagnostics = {
-            **{key: value.detach().unsqueeze(-1).unsqueeze(-1) for key, value in condition_values.items()},
-            "gamma": gamma.detach(),
-            "beta": beta.detach(),
-            "alpha": self.alpha.detach(),
-            "raw_modulation": raw_modulation.detach(),
-            "modulation": modulation.detach(),
-            "identity_error": (output.detach() - x.detach()).abs().max(),
-        }
-        return output
+        return x + self.alpha * modulation
 
 
 class Decoder(nn.Module):
@@ -515,20 +371,12 @@ class Decoder(nn.Module):
                  decode_channels=64,
                  dropout=0.1,
                  window_size=8,
-                 num_classes=6,
-                 mrcd_radius=2,
-                 mrcd_reduction=4,
-                 mrcd_eps=1e-8):
+                 num_classes=6):
         super(Decoder, self).__init__()
 
         self.pre_conv = ConvBN(encoder_channels[-1], decode_channels, kernel_size=1)
         self.b4 = Block(dim=decode_channels, num_heads=8, window_size=window_size)
-        self.mrcd = MultiModalRMSConditionedAffine(
-            decode_channels,
-            r=mrcd_radius,
-            reduction=mrcd_reduction,
-            eps=mrcd_eps,
-        )
+        self.mrcd = MultiModalRMSConditionedAffine(decode_channels)
 
         self.b3 = Block(dim=decode_channels, num_heads=8, window_size=window_size)
         self.p3 = WF(encoder_channels[-2], decode_channels)
@@ -565,36 +413,18 @@ class Decoder(nn.Module):
                 if m.bias is not None:
                     nn.init.constant_(m.bias, 0)
 
-def draw_features(feature, savename=''):
-    H = W = 256
-    visualize = F.interpolate(feature, size=(H, W), mode='bilinear', align_corners=False)
-    visualize = visualize.detach().cpu().numpy()
-    visualize = np.mean(visualize, axis=1).reshape(H, W)
-    visualize = (((visualize - np.min(visualize)) / (np.max(visualize) - np.min(visualize))) * 255).astype(np.uint8)
-    # fvis = np.fft.fft2(visualize)
-    # fshift = np.fft.fftshift(fvis)
-    # fshift = 20*np.log(np.abs(fshift))
-    savedir = savename
-    visualize = cv2.applyColorMap(visualize, cv2.COLORMAP_JET)
-    cv2.imwrite(savedir, visualize)
-
 class UNetFormer(nn.Module):
     def __init__(self,
                  decode_channels=128,
                  dropout=0.1,
                  window_size=8,
                  num_classes=6,
-                 use_hq_proj=True,
                  peft_method="adapter",
                  vit_scale="b",
                  injection_blocks=(2, 5, 8),
                  injection_targets=("res2", "res3", "res4"),
-                 mrcd_radius=2,
-                 mrcd_reduction=4,
-                 mrcd_eps=1e-8,
                  ):
         super().__init__()
-        self.use_hq_proj = use_hq_proj
         old_argv = sys.argv
         try:
             sys.argv = [old_argv[0]]
@@ -681,8 +511,6 @@ class UNetFormer(nn.Module):
 
         for n, value in self.image_encoder.named_parameters(): 
             if 'lora_' not in n and "Adapter" not in n:
-            # if "Adapter" not in n:
-            # if 'lora_' not in n:
                 value.requires_grad = False
             else:
                 value.requires_grad = True
@@ -693,13 +521,9 @@ class UNetFormer(nn.Module):
             dropout,
             window_size,
             num_classes,
-            mrcd_radius=mrcd_radius,
-            mrcd_reduction=mrcd_reduction,
-            mrcd_eps=mrcd_eps,
         )
-        # self.decoder = Decoder_single(encoder_channels, decode_channels, dropout, window_size, num_classes)
 
-    def forward(self, x, y, mode='Train'):
+    def forward(self, x, y):
         h, w = x.size()[-2:]
         y = torch.unsqueeze(y, dim=1).repeat(1,3,1,1)
         deepx, deepy, interm_embeddings = self.image_encoder(x, y) # 256*16*16
@@ -709,13 +533,6 @@ class UNetFormer(nn.Module):
                 f"{len(self.image_encoder.global_attn_indexes)} configured global-attention blocks"
             )
 
-        # res1 = self.fpn1x(deepx)
-        # res2 = self.fpn2x(deepx)
-        # res3 = self.fpn3x(deepx)
-        # res4 = self.fpn4x(deepx)
-        # x = self.decoder(res1, res2, res3, res4, h, w)
-
-        # #PFF:
         res1x = self.fpn1x(deepx)
         res2x = self.fpn2x(deepx)
         res3x = self.fpn3x(deepx)
@@ -730,18 +547,12 @@ class UNetFormer(nn.Module):
         res4 = self.fusion4(res4x, res4y)
 
         # ---- HQ-SAM multi-scale feature injection V2 (naive residual add) ----
-        if self.use_hq_proj:
-            hq0 = interm_embeddings[0].permute(0, 3, 1, 2)  # B,768,16,16
-            hq1 = interm_embeddings[1].permute(0, 3, 1, 2)
-            hq2 = interm_embeddings[2].permute(0, 3, 1, 2)
-            res2 = res2 + self.hq_proj2(hq0)
-            res3 = res3 + self.hq_proj3(hq1)
-            res4 = res4 + self.hq_proj4(hq2)
+        hq0 = interm_embeddings[0].permute(0, 3, 1, 2)  # B,C,H,W
+        hq1 = interm_embeddings[1].permute(0, 3, 1, 2)
+        hq2 = interm_embeddings[2].permute(0, 3, 1, 2)
+        res2 = res2 + self.hq_proj2(hq0)
+        res3 = res3 + self.hq_proj3(hq1)
+        res4 = res4 + self.hq_proj4(hq2)
 
         x = self.decoder(res1, res2, res3, res4, h, w)
-        
-        # ## without PFF: switch Decoder_single
-        # res4 = deepx + deepy
-        # x = self.decoder(res4, h, w)
-        
         return x

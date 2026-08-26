@@ -1,36 +1,135 @@
-# Net_Pre_V14 MRCD-Tanh Training Code
+# TriRMS-SAM
 
-This repository snapshot contains the stable V14 training code for the
-MMAdapter + MRCD-Tanh experiments on Vaihingen and Potsdam.
+Training code for TriRMS-SAM, a dual-modal remote-sensing semantic
+segmentation model built on SAM-HQ and UNetFormer. The repository supports
+Vaihingen (IRRG + DSM), Potsdam (RGBIR + DSM), and WHU-OPT-SAR
+(optical + SAR).
 
-The upload intentionally includes only model/training related code:
+## Released Architecture
 
-- `train.py`: command-line training entry point.
-- `configs/`: experiment schema and backbone presets.
-- `engine/`: training loop, checkpointing, data loader construction, evaluation.
-- `UNetFormer_MMSAM.py`: UNetFormer + SAM backbone + MRCD-Tanh decoder path.
-- `utils.py`: dataset utilities and patch sampling.
-- `MedSAM/`: minimal SAM/model components required by `UNetFormer_MMSAM.py`.
-- `tests/`: focused unit tests for config, labels, MRCD, and loss behavior.
-- `diagnostics/`: reproducibility and MRCD diagnostic scripts.
+The release contains one fixed model path:
 
-Large artifacts are intentionally excluded:
+```text
+dual-modal SAM encoder
+  -> multi-scale feature fusion
+  -> HQ intermediate-feature residual projection
+  -> low/mid/high RMS descriptor at decoder stage D4
+  -> condition MLP -> gamma/beta
+  -> GroupNorm + tanh
+  -> zero-initialized alpha residual modulation
+  -> UNetFormer decoder
+```
 
-- datasets
-- `runs/`
-- checkpoints such as `.pt`, `.pth`, `.ckpt`
-- Python bytecode caches
+The MRCD descriptor does not use global average pooling. Its radius is fixed
+to 2 and its MLP reduction ratio is fixed to 4. HQ projection, D4 placement,
+the complete affine modulation, and tanh are always enabled. Structural
+ablation switches, alternative MRCD variants, probes, and visualization code
+are not included.
 
-## Stable Baseline Command
+## Tested Environment
 
-Vaihingen ViT-B, MRCD-Tanh, 256x256, seed 3407:
+The current release was verified with:
+
+| Component | Version |
+|---|---|
+| Operating system | Windows 11 |
+| Python | 3.12.13 |
+| PyTorch | 2.12.1+cu132 |
+| TorchVision | 0.27.1+cu132 |
+| CUDA runtime | 13.2 |
+| timm | 1.0.27 |
+| einops | 0.8.2 |
+| NumPy | 2.5.0 |
+| scikit-image | 0.26.0 |
+| scikit-learn | 1.9.0 |
+| Pillow | 12.3.0 |
+
+Create and activate the Conda environment:
+
+```powershell
+conda create -n test python=3.12 -y
+conda activate test
+```
+
+Install the PyTorch build suitable for the local GPU and CUDA driver using
+the [official PyTorch installer](https://pytorch.org/get-started/locally/),
+then install the remaining pinned dependencies:
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+Verify the environment:
+
+```powershell
+python -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0))"
+python -m unittest discover -s tests -v
+```
+
+## SAM-HQ Checkpoints
+
+The pretrained SAM-HQ weights are not included. By default, the code expects
+the following layout beside the repository:
+
+```text
+work1/
+  TriRMS-SAM/
+  SAM-HQ/
+    sam_hq_vit_b.pth
+    sam_hq_vit_l.pth
+    sam_hq_vit_h.pth
+```
+
+To keep the weights elsewhere, set `NET_PRE_SAM_HQ_ROOT` in the same
+PowerShell session before training:
+
+```powershell
+$env:NET_PRE_SAM_HQ_ROOT = "D:\path\to\SAM-HQ"
+```
+
+Only the checkpoint corresponding to `--vit-scale` is required.
+
+## Dataset Layout
+
+Pass the parent directory below through `--data-root`:
+
+```text
+datasets/
+  Vaihingen/
+    top/
+    dsm/
+    gts_for_participants/
+    gts_eroded_for_participants/
+  Potsdam/
+    4_Ortho_RGBIR/
+    1_DSM_normalisation/
+    5_Labels_for_participants/
+    5_Labels_for_participants_no_Boundary/
+  whu-opt-sar/
+    optical/
+    sar/
+    lbl/
+```
+
+The train/evaluation tile splits are defined in `configs/presets.py`.
+WHU-OPT-SAR uses the fixed 80/20 split. All seven WHU labels participate in
+training; only during full-tile evaluation are `Other` ground-truth pixels
+excluded, so OA, mF1, and mIoU are reported over the other six classes.
+
+## Training
+
+Run commands from the repository root in PowerShell. The defaults are seed
+3407 and CE/Dice weights of 0.7/0.3.
+
+### Vaihingen: ViT-B + MMAdapter
 
 ```powershell
 conda run -n test python -u train.py `
-  --experiment-name vaihingen_mmadapter_vit_b_mrcd_tanh_only_v14_r2_256_stride32_b10_seed3407_ce07_dice03_run01 `
+  --experiment-name vaihingen_vit_b_adapter_seed3407 `
   --dataset vaihingen `
   --vit-scale b `
   --peft-method adapter `
+  --decode-channels 128 `
   --batch-size 10 `
   --crop-size 256 `
   --eval-stride 32 `
@@ -40,20 +139,19 @@ conda run -n test python -u train.py `
   --ignore-index 255 `
   --ce-loss-weight 0.7 `
   --dice-loss-weight 0.3 `
-  --mrcd-radius 2 `
-  --mrcd-reduction 4 `
   --seed 3407 `
   --data-root ../datasets
 ```
 
-Potsdam ViT-L, MRCD-Tanh, 256x256, seed 3407:
+### Potsdam: ViT-L + MMAdapter
 
 ```powershell
 conda run -n test python -u train.py `
-  --experiment-name potsdam_mmadapter_vit_l_mrcd_tanh_only_v14_r2_256_stride128_b10_seed3407_ce07_dice03_run01 `
+  --experiment-name potsdam_vit_l_adapter_seed3407 `
   --dataset potsdam `
   --vit-scale l `
   --peft-method adapter `
+  --decode-channels 128 `
   --batch-size 10 `
   --crop-size 256 `
   --eval-stride 128 `
@@ -63,16 +161,52 @@ conda run -n test python -u train.py `
   --ignore-index 255 `
   --ce-loss-weight 0.7 `
   --dice-loss-weight 0.3 `
-  --mrcd-radius 2 `
-  --mrcd-reduction 4 `
   --seed 3407 `
   --data-root ../datasets
 ```
 
-## Notes
+### WHU-OPT-SAR: ViT-B + MMAdapter
 
-- `--mrcd-radius 2` and `--mrcd-reduction 4` are the current stable defaults
-  for the 256x256 crop experiments.
-- `--ce-loss-weight 0.7 --dice-loss-weight 0.3` is the preferred loss ratio.
-- Checkpoints and pretrained weights are not included in this repository.
+```powershell
+conda run -n test python -u train.py `
+  --experiment-name whu_opt_sar_vit_b_adapter_seed3407 `
+  --dataset whu-opt-sar `
+  --vit-scale b `
+  --peft-method adapter `
+  --decode-channels 128 `
+  --batch-size 10 `
+  --crop-size 256 `
+  --eval-stride 256 `
+  --epochs 50 `
+  --learning-rate 1e-4 `
+  --label-smoothing 0.10 `
+  --ignore-index 255 `
+  --ce-loss-weight 0.7 `
+  --dice-loss-weight 0.3 `
+  --seed 3407 `
+  --data-root ../datasets
+```
 
+Use `--peft-method lora` for MMLoRA. ViT-H experiments normally use
+`--batch-size 8`; reduce it further if GPU memory is insufficient.
+
+## Resume Training
+
+Reuse the original training command and append both options below. Keep the
+same model, dataset, crop, optimizer, and loss arguments as the original run.
+
+```powershell
+  --resume-checkpoint runs/<experiment-name>/checkpoints/last.pt `
+  --allow-existing
+```
+
+Each run is written to `runs/<experiment-name>/` and contains resolved
+configuration/environment metadata, per-epoch metrics, `last.pt`, and the
+best-mIoU checkpoint `best_val.pt`.
+
+## Repository Scope
+
+The repository intentionally contains only training-related source code,
+focused tests, and the minimal SAM components required by the model. Datasets,
+pretrained weights, run directories, checkpoints, and generated caches are
+excluded through `.gitignore`.

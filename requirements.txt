@@ -1,9 +1,6 @@
-torch
-torchvision
-numpy
-scikit-image
-scikit-learn
-Pillow
-opencv-python
-timm
-einops
+numpy==2.5.0
+scikit-image==0.26.0
+scikit-learn==1.9.0
+Pillow==12.3.0
+timm==1.0.27
+einops==0.8.2

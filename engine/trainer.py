@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import json
 import os
 import platform
@@ -16,10 +15,10 @@ import torch.nn as nn
 from UNetFormer_MMSAM import UNetFormer
 from .checkpointing import load_checkpoint, save_checkpoint
 from .data import build_loaders
-from .evaluator import CLASS_NAMES, evaluate_full_tiles
+from .evaluator import evaluate_full_tiles
 
 
-HISTORY_FIELDS = (
+BASE_HISTORY_FIELDS = (
     "epoch",
     "learning_rate",
     "train_loss",
@@ -28,17 +27,19 @@ HISTORY_FIELDS = (
     "oa",
     "mf1",
     "miou",
-    *(f"{metric}_{name}" for name in CLASS_NAMES for metric in ("acc", "f1", "iou")),
 )
+
+
+def _history_fields(class_names):
+    return (
+        *BASE_HISTORY_FIELDS,
+        *(f"{metric}_{name}" for name in class_names for metric in ("acc", "f1", "iou")),
+    )
 
 
 def _write_json(path: Path, value) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, indent=2), encoding="utf-8")
-
-
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _seed_everything(seed: int | None) -> dict:
@@ -64,14 +65,9 @@ def _prepare_run(config) -> Path:
     run_dir = config.run_dir.resolve()
     if run_dir.exists() and not (config.allow_existing or config.resume_checkpoint):
         raise FileExistsError(f"Run directory already exists: {run_dir}")
-    for child in ("checkpoints", "metrics", "diagnostics"):
+    for child in ("checkpoints", "metrics"):
         (run_dir / child).mkdir(parents=True, exist_ok=True)
     _write_json(run_dir / "config_resolved.json", config.to_dict())
-    root = Path(__file__).resolve().parents[1]
-    authoritative_sources = {
-        "train.py": Path("C:/Users/vladimir/Downloads/train.py"),
-        "utils.py": Path("C:/Users/vladimir/Downloads/utils.py"),
-    }
     _write_json(run_dir / "environment.json", {
         "python": sys.version,
         "platform": platform.platform(),
@@ -79,11 +75,6 @@ def _prepare_run(config) -> Path:
         "cuda": torch.version.cuda,
         "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
         "randomness": _seed_everything(config.seed),
-        "authoritative_training_reference": {
-            name: {"path": str(path), "sha256": _sha256(path) if path.is_file() else None}
-            for name, path in authoritative_sources.items()
-        },
-        "source_sha256": {name: _sha256(root / name) for name in ("train.py", "utils.py", "UNetFormer_MMSAM.py")},
     })
     return run_dir
 
@@ -92,48 +83,11 @@ def _build_model(config, classes):
     return UNetFormer(
         decode_channels=config.decode_channels,
         num_classes=classes,
-        use_hq_proj=config.use_hq_projection,
         peft_method=config.peft_method,
         vit_scale=config.vit_scale,
         injection_blocks=config.injection_blocks,
         injection_targets=config.injection_targets,
-        mrcd_radius=config.mrcd_radius,
-        mrcd_reduction=config.mrcd_reduction,
-        mrcd_eps=config.mrcd_eps,
     )
-
-
-def _tensor_stats(value: torch.Tensor) -> dict[str, float]:
-    return {
-        "mean": float(value.mean()),
-        "std": float(value.std()),
-        "min": float(value.min()),
-        "max": float(value.max()),
-    }
-
-
-def _write_mrcd_diagnostics(model: torch.nn.Module, path: Path) -> None:
-    module = getattr(getattr(model, "decoder", None), "mrcd", None)
-    values = getattr(module, "last_diagnostics", {}) if module is not None else {}
-    if not values:
-        return
-    report = {
-        "low_rms": _tensor_stats(values["low_rms"]),
-        "mid_rms": _tensor_stats(values["mid_rms"]),
-        "high_rms": _tensor_stats(values["high_rms"]),
-        "low_ratio": _tensor_stats(values["low_ratio"]),
-        "mid_ratio": _tensor_stats(values["mid_ratio"]),
-        "high_ratio": _tensor_stats(values["high_ratio"]),
-        "content_gap": _tensor_stats(values["content_gap"]),
-        "gamma": _tensor_stats(values["gamma"]),
-        "beta": _tensor_stats(values["beta"]),
-        "raw_modulation": _tensor_stats(values["raw_modulation"]),
-        "modulation": _tensor_stats(values["modulation"]),
-        "alpha": float(values["alpha"]),
-        "effective_modulation_abs_mean": float((values["alpha"] * values["modulation"]).abs().mean()),
-        "identity_error": float(values["identity_error"]),
-    }
-    _write_json(path, report)
 
 
 def _v12_loss(logits, target, class_weights, criterion):
@@ -184,7 +138,7 @@ def _model_summary(model: torch.nn.Module) -> dict:
     }
 
 
-def _flatten_epoch_metrics(epoch, learning_rate, train_loss, metrics):
+def _flatten_epoch_metrics(epoch, learning_rate, train_loss, metrics, class_names):
     row = {
         "epoch": epoch,
         "learning_rate": learning_rate,
@@ -195,7 +149,7 @@ def _flatten_epoch_metrics(epoch, learning_rate, train_loss, metrics):
         "mf1": metrics.get("mf1", float("nan")),
         "miou": metrics.get("miou", float("nan")),
     }
-    for name in CLASS_NAMES:
+    for name in class_names:
         values = metrics.get("per_class", {}).get(name, {})
         row[f"acc_{name}"] = values.get("accuracy", float("nan"))
         row[f"f1_{name}"] = values.get("f1", float("nan"))
@@ -210,6 +164,12 @@ def run_training(config) -> None:
     run_dir = _prepare_run(config)
     device = torch.device(config.device if torch.cuda.is_available() else "cpu")
     train_loader, val_loader, classes, class_weights = build_loaders(config)
+    import utils
+    class_names = (
+        tuple(utils.LABELS[:-1])
+        if config.dataset == "whu-opt-sar"
+        else tuple(utils.LABELS)
+    )
     model = _build_model(config, classes).to(device)
     _write_json(run_dir / "model_summary.json", _model_summary(model))
     optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
@@ -226,7 +186,7 @@ def run_training(config) -> None:
 
     history_path = run_dir / "metrics" / "history.csv"
     with history_path.open("a", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=HISTORY_FIELDS)
+        writer = csv.DictWriter(stream, fieldnames=_history_fields(class_names))
         if stream.tell() == 0:
             writer.writeheader()
         for epoch in range(start_epoch, config.epochs + 1):
@@ -241,7 +201,7 @@ def run_training(config) -> None:
                     break
                 optimizer.zero_grad()
                 rgb, dsm, target = rgb.to(device), dsm.to(device), target.to(device)
-                logits = model(rgb, dsm, mode="Train")
+                logits = model(rgb, dsm)
                 loss, ce_loss, dice_loss = _training_loss(logits, target, class_weights, criterion, config)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), config.gradient_clip_norm)
@@ -263,7 +223,7 @@ def run_training(config) -> None:
                 "train_dice_loss": total_dice_loss / max(batches, 1),
                 **val_metrics,
             }
-            row = _flatten_epoch_metrics(epoch, metrics["learning_rate"], train_loss, val_metrics)
+            row = _flatten_epoch_metrics(epoch, metrics["learning_rate"], train_loss, val_metrics, class_names)
             writer.writerow(row)
             stream.flush()
             _write_json(run_dir / "metrics" / f"epoch_{epoch:03d}.json", metrics)
@@ -272,7 +232,7 @@ def run_training(config) -> None:
                 f"OA={row['oa']:.6f} mF1={row['mf1']:.6f} mIoU={row['miou']:.6f}",
                 flush=True,
             )
-            for class_name in CLASS_NAMES:
+            for class_name in class_names:
                 values = val_metrics.get("per_class", {}).get(class_name)
                 if values:
                     print(
@@ -288,4 +248,3 @@ def run_training(config) -> None:
                 _write_json(run_dir / "metrics" / "best_metrics.json", metrics)
             save_checkpoint(run_dir / "checkpoints" / "last.pt", model, optimizer, scheduler, epoch,
                             best_metric, config.to_dict(), metrics)
-            _write_mrcd_diagnostics(model, run_dir / "diagnostics" / "mrcd.json")

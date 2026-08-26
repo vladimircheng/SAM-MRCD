@@ -111,12 +111,6 @@ elif DATASET == 'DGM':  # 替换原 Hunan 分支
         5: (160, 82, 42)      # 山体 (棕色)
     }
     invert_palette = {v: k for k, v in palette.items()}
-    
-    
-print(MODEL + ', ' + MODE + ', ' + DATASET + ', IF_SAM: ' + str(IF_SAM) + ', WINDOW_SIZE: ', WINDOW_SIZE, 
-      ', BATCH_SIZE: ' + str(BATCH_SIZE), ', Stride_Size: ', str(Stride_Size),
-      ', epochs: ' + str(epochs), ', save_epoch: ', str(save_epoch),)
-
 def convert_to_color(arr_2d, palette=None):
     """ Numeric labels to RGB-color encoding """
     if palette is None:
@@ -140,6 +134,23 @@ def convert_from_color(arr_3d, palette=None):
         arr_2d[m] = i
 
     return arr_2d
+
+
+def convert_whu_labels(image):
+    """Map WHU source values 10..70 to classes 0..6 and ignore background 0."""
+    source = np.asarray(image)
+    if source.ndim == 3:
+        source = source[..., 0]
+    labels = np.full(source.shape, 255, dtype=np.uint8)
+    for source_value in range(10, 71, 10):
+        labels[source == source_value] = source_value // 10 - 1
+    return labels
+
+
+def read_whu_image(path):
+    """Read the dataset's LZW-compressed TIFF files without imagecodecs."""
+    with Image.open(path) as image:
+        return np.asarray(image).copy()
 
 def save_img(tensor, name):
     tensor = tensor.cpu() .permute((1, 0, 2, 3))
@@ -192,7 +203,7 @@ class ISPRS_dataset(torch.utils.data.Dataset):
         self.label_cache_ = {}
 
     def __len__(self):
-        if DATASET == 'Potsdam' or DATASET == 'Vaihingen':
+        if DATASET in {'Potsdam', 'Vaihingen', 'WHU-OPT-SAR'}:
             return BATCH_SIZE * 1000
         elif DATASET == 'DGM' or DATASET == 'Hunan':
             return BATCH_SIZE * 500
@@ -248,7 +259,10 @@ class ISPRS_dataset(torch.utils.data.Dataset):
             if DATASET == 'Potsdam':
                 data = io.imread(self.data_files[random_idx])[:, :, :3]
             else:
-                data = io.imread(self.data_files[random_idx])
+                if DATASET == 'WHU-OPT-SAR':
+                    data = read_whu_image(self.data_files[random_idx])
+                else:
+                    data = io.imread(self.data_files[random_idx])
                 if data.ndim == 2:  # 如果是灰度图，强制转为 3 通道 RGB
                     data = np.stack((data,) * 3, axis=-1)
                 # 丢弃 Alpha 通道，保留 RGB，并转置为 (3, H, W)
@@ -263,15 +277,19 @@ class ISPRS_dataset(torch.utils.data.Dataset):
         if random_idx in self.dsm_cache_.keys():
             dsm = self.dsm_cache_[random_idx]
         else:
-            dsm = np.asarray(io.imread(self.dsm_files[random_idx]), dtype='float32')
+            if DATASET == 'WHU-OPT-SAR':
+                dsm = read_whu_image(self.dsm_files[random_idx])
+            else:
+                dsm = np.asarray(io.imread(self.dsm_files[random_idx]))
             # 若 DSM 是三通道，取第一个通道
             if dsm.ndim == 3:
                 dsm = dsm[:, :, 0]
-            # 归一化到 [0, 1]
-            dsm_min = np.min(dsm)
-            dsm_max = np.max(dsm)
-            dsm = (dsm - dsm_min) / (dsm_max - dsm_min + 1e-8)
-            dsm = np.clip(dsm, 0.0, 1.0)
+            if DATASET != 'WHU-OPT-SAR':
+                dsm = np.asarray(dsm, dtype='float32')
+                dsm_min = np.min(dsm)
+                dsm_max = np.max(dsm)
+                dsm = (dsm - dsm_min) / (dsm_max - dsm_min + 1e-8)
+                dsm = np.clip(dsm, 0.0, 1.0)
                 
             if self.cache:
                 self.dsm_cache_[random_idx] = dsm
@@ -282,7 +300,9 @@ class ISPRS_dataset(torch.utils.data.Dataset):
         if random_idx in self.label_cache_.keys():
             label = self.label_cache_[random_idx]
         else:
-            if DATASET == 'DGM':
+            if DATASET == 'WHU-OPT-SAR':
+                label = convert_whu_labels(read_whu_image(self.label_files[random_idx]))
+            elif DATASET == 'DGM':
                 # DGM 标签是彩色图，需用 convert_from_color 转为索引图
                 label = np.asarray(convert_from_color(io.imread(self.label_files[random_idx])), dtype='int64')
                 # 极其关键：防止部分标签图保存成了伪彩色的 (H, W, 3)
@@ -314,6 +334,8 @@ class ISPRS_dataset(torch.utils.data.Dataset):
             data_p = 1 / 255 * np.asarray(data[x1:x2, y1:y2, :3].transpose((2, 0, 1)), dtype='float32')
             dsm_p = dsm[x1:x2, y1:y2]
             label_p = label[x1:x2, y1:y2]
+            if DATASET == 'WHU-OPT-SAR':
+                dsm_p = np.asarray(dsm_p, dtype='float32') / 255.0
 
         # ==========================================
         # 5. 数据增强与返回 (尺寸校验)
