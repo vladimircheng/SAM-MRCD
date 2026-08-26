@@ -68,8 +68,9 @@ python -m unittest discover -s tests -v
 
 ## SAM-HQ Checkpoints
 
-The pretrained SAM-HQ weights are not included. By default, the code expects
-the following layout beside the repository:
+The pretrained SAM-HQ weights are not included. Download the required
+checkpoint from the official [SysCV/sam-hq repository](https://github.com/SysCV/sam-hq).
+By default, the code expects the following layout beside this repository:
 
 ```text
 work1/
