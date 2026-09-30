@@ -23,7 +23,7 @@ class ExperimentConfig:
     injection_targets: tuple[str, ...] = ("res2", "res3", "res4")
 
     dataset: str = "vaihingen"
-    data_root: str = "../datasets"
+    data_root: str = "datasets"
     train_split: tuple[str, ...] = ()
     validation_split: tuple[str, ...] = ()
     test_split: tuple[str, ...] = ()
@@ -48,7 +48,7 @@ class ExperimentConfig:
     skip_validation: bool = False
 
     def validate(self) -> None:
-        if self.dataset not in {"vaihingen", "potsdam", "jgm", "whu-opt-sar"}:
+        if self.dataset not in {"vaihingen", "potsdam", "whu-opt-sar"}:
             raise ValueError(f"Unsupported dataset: {self.dataset}")
         if self.peft_method not in {"adapter", "lora"}:
             raise ValueError(f"Unsupported PEFT method: {self.peft_method}")

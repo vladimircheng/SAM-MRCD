@@ -5,6 +5,7 @@ from einops import rearrange
 from timm.layers import DropPath, trunc_normal_
 import sys
 import os
+from pathlib import Path
 from MedSAM.models.sam import sam_model_registry
 import MedSAM.cfg as cfg
 
@@ -433,7 +434,9 @@ class UNetFormer(nn.Module):
             sys.argv = old_argv
         args.mod = {"adapter": "sam_adpt", "lora": "sam_lora"}[peft_method]
         sam_encoder = "vit_" + vit_scale
-        sam_hq_root = os.environ.get("NET_PRE_SAM_HQ_ROOT", "../SAM-HQ")
+        sam_hq_root = Path(os.environ.get("NET_PRE_SAM_HQ_ROOT", "SAM-HQ")).expanduser()
+        if not sam_hq_root.is_absolute():
+            sam_hq_root = Path(__file__).resolve().parent / sam_hq_root
         checkpoint_map = {
             "vit_b": os.path.join(sam_hq_root, "sam_hq_vit_b.pth"),
             "vit_l": os.path.join(sam_hq_root, "sam_hq_vit_l.pth"),

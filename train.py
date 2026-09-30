@@ -13,7 +13,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--experiment-name", default=ExperimentConfig.experiment_name)
     parser.add_argument(
         "--dataset",
-        choices=("vaihingen", "potsdam", "jgm", "whu-opt-sar"),
+        choices=("vaihingen", "potsdam", "whu-opt-sar"),
         default="vaihingen",
     )
     parser.add_argument("--vit-scale", choices=("b", "l", "h"), default="b")
@@ -28,7 +28,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ignore-index", type=int, default=ExperimentConfig.ignore_index)
     parser.add_argument("--ce-loss-weight", type=float, default=ExperimentConfig.ce_loss_weight)
     parser.add_argument("--dice-loss-weight", type=float, default=ExperimentConfig.dice_loss_weight)
-    parser.add_argument("--data-root", default="../datasets")
+    parser.add_argument("--data-root", default=ExperimentConfig.data_root)
     parser.add_argument("--checkpoint-dir", default="runs")
     parser.add_argument("--resume-checkpoint")
     parser.add_argument("--allow-existing", action="store_true")

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from pathlib import Path
 
 from .schema import ExperimentConfig
 
@@ -135,13 +134,6 @@ DATASET_PRESETS = {
         "epochs": 100,
         "eval_stride": 128,
     },
-    "jgm": {
-        "train_split": (),
-        "validation_split": (),
-        "test_split": (),
-        "epochs": 50,
-        "eval_stride": 256,
-    },
     "whu-opt-sar": {
         "train_split": WHU_TRAIN_TILES,
         # V14 evaluates this official test split after every epoch; no
@@ -157,8 +149,6 @@ DATASET_PRESETS = {
 def resolve_backbone_preset(config: ExperimentConfig) -> ExperimentConfig:
     global_blocks, injection_blocks = BACKBONE_PRESETS[config.vit_scale]
     dataset = dict(DATASET_PRESETS[config.dataset])
-    if config.dataset == "jgm":
-        dataset.update(_resolve_jgm_splits(config))
     updates = {
         "global_attention_blocks": global_blocks,
         "injection_blocks": injection_blocks,
@@ -169,13 +159,3 @@ def resolve_backbone_preset(config: ExperimentConfig) -> ExperimentConfig:
     resolved = replace(config, **updates)
     resolved.validate()
     return resolved
-
-
-def _resolve_jgm_splits(config: ExperimentConfig) -> dict[str, tuple[str, ...]]:
-    root = Path(config.data_root).resolve() / "JGM" / "image"
-    train = tuple(sorted(path.stem for path in (root / "GF2_image_train").glob("*.png")))
-    val = tuple(sorted(path.stem for path in (root / "GF2_image_val").glob("*.png")))
-    return {
-        "train_split": config.train_split or train,
-        "validation_split": config.validation_split or val,
-    }

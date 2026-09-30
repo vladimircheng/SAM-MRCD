@@ -9,7 +9,6 @@ import torch
 def build_loaders(config):
     utils = importlib.import_module("utils")
     dataset_name = {
-        "jgm": "DGM",
         "whu-opt-sar": "WHU-OPT-SAR",
     }.get(config.dataset, config.dataset.capitalize())
     utils.DATASET = dataset_name
@@ -34,6 +33,10 @@ def build_loaders(config):
 
 
 def _configure_paths(utils, dataset: str) -> None:
+    if dataset in {"vaihingen", "potsdam"}:
+        utils.LABELS = ["roads", "buildings", "low veg.", "trees", "cars", "clutter"]
+        utils.N_CLASSES = len(utils.LABELS)
+        utils.WEIGHTS = torch.ones(utils.N_CLASSES)
     if dataset == "vaihingen":
         root = utils.FOLDER + "Vaihingen/"
         utils.DATA_FOLDER = root + "top/top_mosaic_09cm_area{}.tif"
@@ -46,24 +49,6 @@ def _configure_paths(utils, dataset: str) -> None:
         utils.DSM_FOLDER = root + "1_DSM_normalisation/dsm_potsdam_{}_normalized_lastools.jpg"
         utils.LABEL_FOLDER = root + "5_Labels_for_participants/top_potsdam_{}_label.tif"
         utils.ERODED_FOLDER = root + "5_Labels_for_participants_no_Boundary/top_potsdam_{}_label_noBoundary.tif"
-    elif dataset == "jgm":
-        root = utils.FOLDER + "JGM/"
-        utils.DATA_FOLDER = root + "image/GF2_image_val/{}.png"
-        utils.DSM_FOLDER = root + "dsm/GF2_image_val/{}.png"
-        utils.LABEL_FOLDER = root + "label/GF2_label_val/{}.png"
-        utils.ERODED_FOLDER = root + "label/GF2_label_val/{}.png"
-        utils.LABELS = ["other", "built-up", "cropland", "vegetation", "water", "mountain"]
-        utils.N_CLASSES = len(utils.LABELS)
-        utils.WEIGHTS = torch.tensor([3.0, 1.5, 0.5, 4.0, 8.0, 0.5], dtype=torch.float32)
-        utils.palette = {
-            0: (0, 0, 0),
-            1: (255, 0, 0),
-            2: (255, 255, 0),
-            3: (0, 255, 0),
-            4: (0, 0, 255),
-            5: (160, 82, 42),
-        }
-        utils.invert_palette = {v: k for k, v in utils.palette.items()}
     elif dataset == "whu-opt-sar":
         root = utils.FOLDER + "whu-opt-sar/"
         utils.DATA_FOLDER = root + "optical/{}"

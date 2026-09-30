@@ -1,138 +1,49 @@
-import numpy as np
-from sklearn.metrics import confusion_matrix
+"""Dataset loading, label conversion and synchronized random crops.
+
+Runtime paths and dataset settings are populated by engine.data.build_loaders.
+"""
+
+import os
 import random
+
+import numpy as np
 import torch
-import torch.nn.functional as F
-import torch.nn as nn
-from torch.autograd import Variable
-import itertools
-from torchvision.utils import make_grid
 from PIL import Image
 from skimage import io
-import os
 
-# Parameters
-## SwinFusion
-WINDOW_SIZE = (256, 256) # Patch size (enlarged for vit_b, better remote sensing context)
 
-STRIDE = 64 # Stride for testing (proportional to window size)
-IN_CHANNELS = 3 # Number of input channels (e.g. RGB)
-FOLDER = "C:/Users/vladimir/PycharmProjects/new/datasets/" # Replace with your "/path/to/the/ISPRS/dataset/folder/"
-BATCH_SIZE = 10 
-# BATCH_SIZE = 10
+WINDOW_SIZE = (256, 256)
+BATCH_SIZE = 10
+CACHE = True
+DATASET = None
+FOLDER = ""
+DATA_FOLDER = ""
+DSM_FOLDER = ""
+LABEL_FOLDER = ""
+ERODED_FOLDER = ""
+LABELS = ["roads", "buildings", "low veg.", "trees", "cars", "clutter"]
+N_CLASSES = len(LABELS)
+WEIGHTS = torch.ones(N_CLASSES)
 
-MODEL = 'UNetformer'
-# MODEL = 'FTUNetformer'
-MODE = 'Train'
-# MODE = 'Test'
+palette = {
+    0: (255, 255, 255),  # Impervious surfaces
+    1: (0, 0, 255),      # Buildings
+    2: (0, 255, 255),    # Low vegetation
+    3: (0, 255, 0),      # Trees
+    4: (255, 255, 0),    # Cars
+    5: (255, 0, 0),      # Clutter
+    6: (0, 0, 0),        # Undefined
+}
+invert_palette = {color: index for index, color in palette.items()}
 
-FTune = 'Adapter'
-#FTune = 'LoRA'
-
-# DATASET = 'DGM'
-DATASET = 'Vaihingen'
-# DATASET = 'Potsdam'
-
-IF_SAM = True
-# IF_SAM = False
-os.environ["CUDA_VISIBLE_DEVICES"] = "0"
-
-LABELS = ["roads", "buildings", "low veg.", "trees", "cars", "clutter"] # Label names
-N_CLASSES = len(LABELS) # Number of classes
-WEIGHTS = torch.ones(N_CLASSES) # Weights for class balancing
-CACHE = True # Store the dataset in-memory
-
-# ISPRS color palette
-palette = {0 : (255, 255, 255), # Impervious surfaces (white)
-           1 : (0, 0, 255),     # Buildings (blue)
-           2 : (0, 255, 255),   # Low vegetation (cyan)
-           3 : (0, 255, 0),     # Trees (green)
-           4 : (255, 255, 0),   # Cars (yellow)
-           5 : (255, 0, 0),     # Clutter (red)
-           6 : (0, 0, 0)}       # Undefined (black)
-
-invert_palette = {v: k for k, v in palette.items()}
-
-if DATASET == 'Vaihingen':
-    train_ids = ['1', '3', '23', '26', '7', '11', '13', '28', '17', '32', '34', '37']
-    test_ids = ['5', '21', '15', '30']
-    Stride_Size = 32
-    epochs = 50
-    save_epoch = 1
-    MAIN_FOLDER = FOLDER + 'Vaihingen/'
-    DATA_FOLDER = MAIN_FOLDER + 'top/top_mosaic_09cm_area{}.tif'
-    DSM_FOLDER = MAIN_FOLDER + 'dsm/dsm_09cm_matching_area{}.tif'
-    LABEL_FOLDER = MAIN_FOLDER + 'gts_for_participants/top_mosaic_09cm_area{}.tif'
-    ERODED_FOLDER = MAIN_FOLDER + 'gts_eroded_for_participants/top_mosaic_09cm_area{}_noBoundary.tif'
-elif DATASET == 'Potsdam':
-    train_ids = ['6_10', '7_10', '2_12', '3_11', '2_10', '7_8', '5_10', '3_12', '5_12', '7_11', '7_9', '6_9', '7_7',
-                '4_12', '6_8', '6_12', '6_7', '4_11']
-    test_ids = ['4_10', '5_11', '2_11', '3_10', '6_11', '7_12']
-    Stride_Size = 128
-    epochs = 100
-    save_epoch = 1
-    MAIN_FOLDER = FOLDER + 'Potsdam/'
-    DATA_FOLDER = MAIN_FOLDER + '4_Ortho_RGBIR/top_potsdam_{}_RGBIR.tif'
-    DSM_FOLDER = MAIN_FOLDER + '1_DSM_normalisation/dsm_potsdam_{}_normalized_lastools.jpg'
-    LABEL_FOLDER = MAIN_FOLDER + '5_Labels_for_participants/top_potsdam_{}_label.tif'
-    ERODED_FOLDER = MAIN_FOLDER + '5_Labels_for_participants_no_Boundary/top_potsdam_{}_label_noBoundary.tif'
-elif DATASET == 'DGM':  # 替换原 Hunan 分支
-    import glob
-    # 训练集
-    train_files = sorted(glob.glob(os.path.join(FOLDER + 'JGM/image/GF2_image_train/', '*.png')))
-    train_ids = [os.path.splitext(os.path.basename(f))[0] for f in train_files]
-    # 验证集
-    val_files = sorted(glob.glob(os.path.join(FOLDER + 'JGM/image/GF2_image_val/', '*.png')))
-    test_ids = [os.path.splitext(os.path.basename(f))[0] for f in val_files]
-
-    Stride_Size = 256
-    epochs = 50
-    save_epoch = 1
-
-    LABELS = ["other", "built-up", "cropland", "vegetation", "water", "mountain"]
-    N_CLASSES = len(LABELS)
-    # 类平衡权重：[其他, 人造物, 农田, 植被, 水域, 山体]
-    # 压制巨头(0.5)，提拔常规(1.5)，重拳救市稀缺类(5.0~8.0)
-    class_weights = [3.0, 1.5, 0.5, 4.0, 8.0, 0.5]
-    WEIGHTS = torch.tensor(class_weights, dtype=torch.float32)
-
-    MAIN_FOLDER = FOLDER + 'JGM/'
-    DATA_FOLDER = MAIN_FOLDER + 'image/GF2_image_train/{}.png'
-    LABEL_FOLDER = MAIN_FOLDER + 'label/GF2_label_train/{}.png'
-    ERODED_FOLDER = MAIN_FOLDER + 'label/GF2_label_train/{}.png'  # 无侵蚀标签，直接复用
-    DSM_FOLDER = MAIN_FOLDER + 'dsm/GF2_image_train/{}.png'   # 真实 DSM 高程数据
-
-    palette = {
-        0: (0, 0, 0),         # 其他 (黑色)
-        1: (255, 0, 0),       # 人造物 (红色)
-        2: (255, 255, 0),     # 农田 (黄色)
-        3: (0, 255, 0),       # 植被 (绿色)
-        4: (0, 0, 255),       # 水域 (蓝色)
-        5: (160, 82, 42)      # 山体 (棕色)
-    }
-    invert_palette = {v: k for k, v in palette.items()}
-def convert_to_color(arr_2d, palette=None):
-    """ Numeric labels to RGB-color encoding """
-    if palette is None:
-        palette = globals()["palette"]
-    arr_3d = np.zeros((arr_2d.shape[0], arr_2d.shape[1], 3), dtype=np.uint8)
-
-    for c, i in palette.items():
-        m = arr_2d == c
-        arr_3d[m] = i
-
-    return arr_3d
 
 def convert_from_color(arr_3d, palette=None):
-    """ RGB-color encoding to grayscale labels """
+    """Convert ISPRS RGB labels to class indices."""
     if palette is None:
-        palette = globals()["invert_palette"]
-    arr_2d = np.zeros((arr_3d.shape[0], arr_3d.shape[1]), dtype=np.uint8)
-
-    for c, i in palette.items():
-        m = np.all(arr_3d == np.array(c).reshape(1, 1, 3), axis=2)
-        arr_2d[m] = i
-
+        palette = invert_palette
+    arr_2d = np.zeros(arr_3d.shape[:2], dtype=np.uint8)
+    for color, index in palette.items():
+        arr_2d[np.all(arr_3d == np.array(color).reshape(1, 1, 3), axis=2)] = index
     return arr_2d
 
 
@@ -152,418 +63,111 @@ def read_whu_image(path):
     with Image.open(path) as image:
         return np.asarray(image).copy()
 
-def save_img(tensor, name):
-    tensor = tensor.cpu() .permute((1, 0, 2, 3))
-    im = make_grid(tensor, normalize=True, scale_each=True, nrow=8, padding=2).permute((1, 2, 0))
-    im = (im.data.numpy() * 255.).astype(np.uint8)
-    Image.fromarray(im).save(name + '.jpg')
 
 class ISPRS_dataset(torch.utils.data.Dataset):
-    def __init__(self, ids, data_files=DATA_FOLDER, label_files=LABEL_FOLDER,
-                 cache=False, augmentation=True):
-        super(ISPRS_dataset, self).__init__()
-
+    def __init__(self, ids, cache=False, augmentation=True):
+        super().__init__()
+        if DATASET not in {"Vaihingen", "Potsdam", "WHU-OPT-SAR"}:
+            raise ValueError("Configure a supported dataset with engine.data.build_loaders first")
         self.augmentation = augmentation
         self.cache = cache
-
-        # List of files
-        if DATASET == 'DGM':
-            # 动态区分训练集与验证集路径
-            self.data_files = []
-            self.label_files = []
-            self.dsm_files = []
-            for id in ids:
-                train_data = FOLDER + f'JGM/image/GF2_image_train/{id}.png'
-                if os.path.isfile(train_data):
-                    self.data_files.append(train_data)
-                    self.label_files.append(FOLDER + f'JGM/label/GF2_label_train/{id}.png')
-                    self.dsm_files.append(FOLDER + f'JGM/dsm/GF2_image_train/{id}.png')
-                else:
-                    self.data_files.append(FOLDER + f'JGM/image/GF2_image_val/{id}.png')
-                    self.label_files.append(FOLDER + f'JGM/label/GF2_label_val/{id}.png')
-                    self.dsm_files.append(FOLDER + f'JGM/dsm/GF2_image_val/{id}.png')
+        self.data_files = [DATA_FOLDER.format(tile) for tile in ids]
+        self.label_files = [LABEL_FOLDER.format(tile) for tile in ids]
+        if DATASET == "Potsdam":
+            self.dsm_files = [
+                DSM_FOLDER.format("{:02d}_{:02d}".format(*map(int, tile.split("_"))))
+                for tile in ids
+            ]
         else:
-            self.data_files = [DATA_FOLDER.format(id) for id in ids]
-            self.label_files = [LABEL_FOLDER.format(id) for id in ids]
-
-            # Potsdam DSM files use zero-padded 2-digit numbers (e.g., 7_8 -> 07_08)
-            if DATASET == 'Potsdam':
-                self.dsm_files = [DSM_FOLDER.format('{:02d}_{:02d}'.format(int(id.split('_')[0]), int(id.split('_')[1]))) for id in ids]
-            else:
-                self.dsm_files = [DSM_FOLDER.format(id) for id in ids]
-
-        # Sanity check : raise an error if some files do not exist
-        for f in self.data_files + self.dsm_files + self.label_files:
-            if not os.path.isfile(f):
-                raise KeyError('{} is not a file !'.format(f))
-
-        # Initialize cache dicts
+            self.dsm_files = [DSM_FOLDER.format(tile) for tile in ids]
+        for path in self.data_files + self.dsm_files + self.label_files:
+            if not os.path.isfile(path):
+                raise KeyError(f"{path} is not a file !")
         self.data_cache_ = {}
         self.dsm_cache_ = {}
         self.label_cache_ = {}
 
     def __len__(self):
-        if DATASET in {'Potsdam', 'Vaihingen', 'WHU-OPT-SAR'}:
-            return BATCH_SIZE * 1000
-        elif DATASET == 'DGM' or DATASET == 'Hunan':
-            return BATCH_SIZE * 500
-        else:
-            return None
+        return BATCH_SIZE * 1000
 
     @classmethod
     def data_augmentation(cls, *arrays, flip=True, mirror=True, rotate=True):
-        will_flip, will_mirror = False, False
-        if flip and random.random() < 0.5:
-            will_flip = True
-        if mirror and random.random() < 0.5:
-            will_mirror = True
-        
-        # 新增：0, 90, 180, 270 度随机旋转
+        will_flip = flip and random.random() < 0.5
+        will_mirror = mirror and random.random() < 0.5
         k_rot = random.randint(0, 3) if rotate else 0
-
         results = []
         for array in arrays:
             if will_flip:
-                if len(array.shape) == 2:
-                    array = array[::-1, :]
-                else:
-                    array = array[:, ::-1, :]
+                array = array[::-1, :] if array.ndim == 2 else array[:, ::-1, :]
             if will_mirror:
-                if len(array.shape) == 2:
-                    array = array[:, ::-1]
-                else:
-                    array = array[:, :, ::-1]
-            
-            # 执行旋转
+                array = array[:, ::-1] if array.ndim == 2 else array[:, :, ::-1]
             if k_rot > 0:
-                if len(array.shape) == 2:
-                    array = np.rot90(array, k=k_rot)
-                else:
-                    # 注意：如果是 (C, H, W) 格式，需要在轴 (1, 2) 上旋转
-                    array = np.rot90(array, k=k_rot, axes=(1, 2))
-                    
+                array = np.rot90(array, k=k_rot, axes=(0, 1) if array.ndim == 2 else (1, 2))
             results.append(np.copy(array))
-
         return tuple(results)
 
-    def __getitem__(self, i):
-        # Pick a random image
+    def __getitem__(self, index):
         random_idx = random.randint(0, len(self.data_files) - 1)
-
-        # ==========================================
-        # 1. 影像读取与转置 (强制规整为 3, H, W)
-        # ==========================================
-        if random_idx in self.data_cache_.keys():
+        if random_idx in self.data_cache_:
             data = self.data_cache_[random_idx]
         else:
-            if DATASET == 'Potsdam':
+            if DATASET == "Potsdam":
                 data = io.imread(self.data_files[random_idx])[:, :, :3]
             else:
-                if DATASET == 'WHU-OPT-SAR':
-                    data = read_whu_image(self.data_files[random_idx])
-                else:
-                    data = io.imread(self.data_files[random_idx])
-                if data.ndim == 2:  # 如果是灰度图，强制转为 3 通道 RGB
+                reader = read_whu_image if DATASET == "WHU-OPT-SAR" else io.imread
+                data = reader(self.data_files[random_idx])
+                if data.ndim == 2:
                     data = np.stack((data,) * 3, axis=-1)
-                # 丢弃 Alpha 通道，保留 RGB，并转置为 (3, H, W)
                 data = data[..., :3]
-            
             if self.cache:
                 self.data_cache_[random_idx] = data
 
-        # ==========================================
-        # 2. DSM 读取 (真实高程，归一化到 [0, 1])
-        # ==========================================
-        if random_idx in self.dsm_cache_.keys():
+        if random_idx in self.dsm_cache_:
             dsm = self.dsm_cache_[random_idx]
         else:
-            if DATASET == 'WHU-OPT-SAR':
-                dsm = read_whu_image(self.dsm_files[random_idx])
-            else:
-                dsm = np.asarray(io.imread(self.dsm_files[random_idx]))
-            # 若 DSM 是三通道，取第一个通道
+            reader = read_whu_image if DATASET == "WHU-OPT-SAR" else io.imread
+            dsm = np.asarray(reader(self.dsm_files[random_idx]))
             if dsm.ndim == 3:
                 dsm = dsm[:, :, 0]
-            if DATASET != 'WHU-OPT-SAR':
-                dsm = np.asarray(dsm, dtype='float32')
-                dsm_min = np.min(dsm)
-                dsm_max = np.max(dsm)
+            if DATASET != "WHU-OPT-SAR":
+                dsm = np.asarray(dsm, dtype="float32")
+                dsm_min, dsm_max = np.min(dsm), np.max(dsm)
                 dsm = (dsm - dsm_min) / (dsm_max - dsm_min + 1e-8)
                 dsm = np.clip(dsm, 0.0, 1.0)
-                
             if self.cache:
                 self.dsm_cache_[random_idx] = dsm
 
-        # ==========================================
-        # 3. 标签读取 (强制规整为单通道 2D 矩阵)
-        # ==========================================
-        if random_idx in self.label_cache_.keys():
+        if random_idx in self.label_cache_:
             label = self.label_cache_[random_idx]
         else:
-            if DATASET == 'WHU-OPT-SAR':
+            if DATASET == "WHU-OPT-SAR":
                 label = convert_whu_labels(read_whu_image(self.label_files[random_idx]))
-            elif DATASET == 'DGM':
-                # DGM 标签是彩色图，需用 convert_from_color 转为索引图
-                label = np.asarray(convert_from_color(io.imread(self.label_files[random_idx])), dtype='int64')
-                # 极其关键：防止部分标签图保存成了伪彩色的 (H, W, 3)
-                if label.ndim == 3:
-                    label = label[:, :, 0]
-            elif DATASET == 'Hunan':
-                label = np.asarray(convert_from_color(io.imread(self.label_files[random_idx])), dtype='int64')
             else:
-                label = np.asarray(convert_from_color(io.imread(self.label_files[random_idx])), dtype='int64')
-
-            # Black/undefined pixels are class 6 in the source palette, but
-            # training uses 255 as the only ignored label. Clutter remains 5.
+                label = np.asarray(convert_from_color(io.imread(self.label_files[random_idx])), dtype="int64")
+            # Undefined pixels are ignored; clutter/others still participate in training.
             label[label == len(LABELS)] = 255
-                
             if self.cache:
                 self.label_cache_[random_idx] = label
 
-        # ==========================================
-        # 4. 🚀 强制路由切片逻辑 (绝不允许 DGM 逃逸)
-        # ==========================================
-        if DATASET == 'Hunan':
-            # 只有 Hunan 允许输出全尺寸图
-            data_p = 1 / 255 * np.asarray(data[..., :3].transpose((2, 0, 1)), dtype='float32')
-            dsm_p = dsm
-            label_p = label
-        else:
-            # DGM 必须强制执行 256x256 随机切片
-            x1, x2, y1, y2 = get_random_pos(label, WINDOW_SIZE)
-            data_p = 1 / 255 * np.asarray(data[x1:x2, y1:y2, :3].transpose((2, 0, 1)), dtype='float32')
-            dsm_p = dsm[x1:x2, y1:y2]
-            label_p = label[x1:x2, y1:y2]
-            if DATASET == 'WHU-OPT-SAR':
-                dsm_p = np.asarray(dsm_p, dtype='float32') / 255.0
-
-        # ==========================================
-        # 5. 数据增强与返回 (尺寸校验)
-        # ==========================================
+        x1, x2, y1, y2 = get_random_pos(label, WINDOW_SIZE)
+        data_p = 1 / 255 * np.asarray(data[x1:x2, y1:y2, :3].transpose((2, 0, 1)), dtype="float32")
+        dsm_p = dsm[x1:x2, y1:y2]
+        label_p = label[x1:x2, y1:y2]
+        if DATASET == "WHU-OPT-SAR":
+            dsm_p = np.asarray(dsm_p, dtype="float32") / 255.0
         if self.augmentation:
             data_p, dsm_p, label_p = self.data_augmentation(data_p, dsm_p, label_p)
-
-        # 兜底：如果 data_p 通道错位，强行拉回 (3, H, W)
         if data_p.ndim == 3 and data_p.shape[0] != 3:
             data_p = data_p.transpose((2, 0, 1))
-
-        # 此时的 data_p 必定为 (3, 256, 256)，否则会在这里被 numpy 报错拦截，根本到不了 PyTorch collate
         return (torch.from_numpy(data_p).float(),
                 torch.from_numpy(dsm_p).float(),
                 torch.from_numpy(label_p).long())
-        
+
+
 def get_random_pos(img, window_shape):
-    """ Extract of 2D random patch of shape window_shape in the image """
+    """Sample a patch using the original training coordinate convention."""
     w, h = window_shape
-    W, H = img.shape[-2:]
-    x1 = random.randint(0, W - w - 1)
-    x2 = x1 + w
-    y1 = random.randint(0, H - h - 1)
-    y2 = y1 + h
-    return x1, x2, y1, y2
-
-class CrossEntropy2d_ignore(nn.Module):
-
-    def __init__(self, reduction='mean', ignore_label=255):
-        super(CrossEntropy2d_ignore, self).__init__()
-        self.reduction = reduction
-        self.ignore_label = ignore_label
-
-    def forward(self, predict, target, weight=None):
-        """
-            Args:
-                predict:(n, c, h, w)
-                target:(n, h, w)
-                weight (Tensor, optional): a manual rescaling weight given to each class.
-                                           If given, has to be a Tensor of size "nclasses"
-        """
-        assert not target.requires_grad
-        assert predict.dim() == 4
-        assert target.dim() == 3
-        assert predict.size(0) == target.size(0), "{0} vs {1} ".format(predict.size(0), target.size(0))
-        assert predict.size(2) == target.size(1), "{0} vs {1} ".format(predict.size(2), target.size(1))
-        assert predict.size(3) == target.size(2), "{0} vs {1} ".format(predict.size(3), target.size(3))
-        n, c, h, w = predict.size()
-        target_mask = (target >= 0) * (target != self.ignore_label)
-        target = target[target_mask]
-        if not target.data.dim():
-            return Variable(torch.zeros(1))
-        predict = predict.transpose(1, 2).transpose(2, 3).contiguous()
-        predict = predict[target_mask.view(n, h, w, 1).repeat(1, 1, 1, c)].view(-1, c)
-        loss = F.cross_entropy(predict, target, weight=weight, reduction=self.reduction)
-        return loss
-def dice_loss(pred, target, num_classes):
-    smooth = 1e-5
-    pred = F.softmax(pred, dim=1)
-    target_one_hot = F.one_hot(target, num_classes=num_classes).permute(0, 3, 1, 2).float()
-    
-    # 避开 ignore_label (假设为6)
-    valid_mask = (target != 6).unsqueeze(1).float()
-    
-    intersection = (pred * target_one_hot * valid_mask).sum(dim=(2, 3))
-    union = (pred * valid_mask).sum(dim=(2, 3)) + (target_one_hot * valid_mask).sum(dim=(2, 3))
-    
-    dice = (2. * intersection + smooth) / (union + smooth)
-    return 1.0 - dice.mean() 
-def loss_calc(pred, label, weights):
-    label = Variable(label.long()).cuda()
-    criterion_ce = CrossEntropy2d_ignore(ignore_label=6).cuda()
-    
-    loss_ce = criterion_ce(pred, label, weights)
-    loss_dice = dice_loss(pred, label, num_classes=N_CLASSES)
-    
-    # 联合优化
-    return 0.5 * loss_ce + 0.5 * loss_dice
-
-def CrossEntropy2d(input, target, weight=None, size_average=True):
-    """ 2D version of the cross entropy loss """
-    dim = input.dim()
-    if dim == 2:
-        return F.cross_entropy(input, target, weight, size_average)
-    elif dim == 4:
-        output = input.view(input.size(0), input.size(1), -1)
-        output = torch.transpose(output, 1, 2).contiguous()
-        output = output.view(-1, output.size(2))
-        target = target.view(-1)
-        return F.cross_entropy(output, target, weight, size_average)
-    else:
-        raise ValueError('Expected 2 or 4 dimensions (got {})'.format(dim))
-
-
-def accuracy(input, target):
-    return 100 * float(np.count_nonzero(input == target)) / target.size
-
-
-def sliding_window(top, step=10, window_size=(20, 20)):
-    """ Slide a window_shape window across the image with a stride of step """
-    for x in range(0, top.shape[0], step):
-        if x + window_size[0] > top.shape[0]:
-            x = top.shape[0] - window_size[0]
-        for y in range(0, top.shape[1], step):
-            if y + window_size[1] > top.shape[1]:
-                y = top.shape[1] - window_size[1]
-            yield x, y, window_size[0], window_size[1]
-
-
-def count_sliding_window(top, step=10, window_size=(20, 20)):
-    """ Count the number of windows in an image """
-    c = 0
-    for x in range(0, top.shape[0], step):
-        if x + window_size[0] > top.shape[0]:
-            x = top.shape[0] - window_size[0]
-        for y in range(0, top.shape[1], step):
-            if y + window_size[1] > top.shape[1]:
-                y = top.shape[1] - window_size[1]
-            c += 1
-    return c
-
-
-def grouper(n, iterable):
-    """ Browse an iterator by chunk of n elements """
-    it = iter(iterable)
-    while True:
-        chunk = tuple(itertools.islice(it, n))
-        if not chunk:
-            return
-        yield chunk
-
-
-def metrics(predictions, gts, label_values=LABELS):
-    cm = confusion_matrix(
-        gts,
-        predictions,
-        labels=range(len(label_values)))
-
-    print("Confusion matrix :")
-    print(cm)
-    # Compute global accuracy
-    total = sum(sum(cm))
-    accuracy = sum([cm[x][x] for x in range(len(cm))])
-    accuracy *= 100 / float(total)
-    print("%d pixels processed" % (total))
-    print("Total accuracy : %.2f" % (accuracy))
-
-    Acc = np.diag(cm) / cm.sum(axis=1)
-    for l_id, score in enumerate(Acc):
-        print("%s: %.4f" % (label_values[l_id], score))
-    print("---")
-
-    # Compute F1 score
-    F1Score = np.zeros(len(label_values))
-    for i in range(len(label_values)):
-        try:
-            F1Score[i] = 2. * cm[i, i] / (np.sum(cm[i, :]) + np.sum(cm[:, i]))
-        except:
-            # Ignore exception if there is no element in class i for test set
-            pass
-    print("F1Score :")
-    for l_id, score in enumerate(F1Score):
-        print("%s: %.4f" % (label_values[l_id], score))
-    print('mean F1Score: %.4f' % (np.nanmean(F1Score[:5])))
-    print("---")
-
-    # Compute kappa coefficient
-    total = np.sum(cm)
-    pa = np.trace(cm) / float(total)
-    pe = np.sum(np.sum(cm, axis=0) * np.sum(cm, axis=1)) / float(total * total)
-    kappa = (pa - pe) / (1 - pe)
-    print("Kappa: %.4f" %(kappa))
-
-    # Compute MIoU coefficient
-    MIoU = np.diag(cm) / (np.sum(cm, axis=1) + np.sum(cm, axis=0) - np.diag(cm))
-    print(MIoU)
-    MIoU = np.nanmean(MIoU[:5])
-    print('mean MIoU: %.4f' % (MIoU))
-    print("---")
-
-    return MIoU
-
-def metrics_loveda(predictions, gts, label_values=LABELS):
-    cm = confusion_matrix(
-        gts,
-        predictions,
-        labels=range(len(label_values)))
-
-    print("Confusion matrix :")
-    print(cm)
-    # Compute global accuracy
-    total = sum(sum(cm))
-    accuracy = sum([cm[x][x] for x in range(len(cm))])
-    accuracy *= 100 / float(total)
-    print("%d pixels processed" % (total))
-    print("Total accuracy : %.2f" % (accuracy))
-
-    Acc = np.diag(cm) / cm.sum(axis=1)
-    for l_id, score in enumerate(Acc):
-        print("%s: %.4f" % (label_values[l_id], score))
-    print("---")
-
-    # Compute F1 score
-    F1Score = np.zeros(len(label_values))
-    for i in range(len(label_values)):
-        try:
-            F1Score[i] = 2. * cm[i, i] / (np.sum(cm[i, :]) + np.sum(cm[:, i]))
-        except:
-            # Ignore exception if there is no element in class i for test set
-            pass
-    print("F1Score :")
-    for l_id, score in enumerate(F1Score):
-        print("%s: %.4f" % (label_values[l_id], score))
-    print('mean F1Score: %.4f' % (np.nanmean(F1Score[:])))
-    print("---")
-
-    # Compute kappa coefficient
-    total = np.sum(cm)
-    pa = np.trace(cm) / float(total)
-    pe = np.sum(np.sum(cm, axis=0) * np.sum(cm, axis=1)) / float(total * total)
-    kappa = (pa - pe) / (1 - pe)
-    print("Kappa: %.4f" %(kappa))
-
-    # Compute MIoU coefficient
-    MIoU = np.diag(cm) / (np.sum(cm, axis=1) + np.sum(cm, axis=0) - np.diag(cm))
-    print(MIoU)
-    MIoU = np.nanmean(MIoU[:])
-    print('mean MIoU: %.4f' % (MIoU))
-    print("---")
-
-    return MIoU
+    height, width = img.shape[-2:]
+    x1 = random.randint(0, height - w - 1)
+    y1 = random.randint(0, width - h - 1)
+    return x1, x1 + w, y1, y1 + h

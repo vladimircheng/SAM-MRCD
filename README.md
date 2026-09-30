@@ -70,29 +70,37 @@ python -m unittest discover -s tests -v
 
 The pretrained SAM-HQ weights are not included. Download the required
 checkpoint from the official [SysCV/sam-hq repository](https://github.com/SysCV/sam-hq).
-By default, the code expects the following layout beside this repository:
+Place the weights in `SAM-HQ/` inside the repository root:
 
 ```text
-work1/
-  TriRMS-SAM/
+TriRMS-SAM/
+  train.py
   SAM-HQ/
     sam_hq_vit_b.pth
     sam_hq_vit_l.pth
     sam_hq_vit_h.pth
+  datasets/
 ```
 
 To keep the weights elsewhere, set `NET_PRE_SAM_HQ_ROOT` in the same
 PowerShell session before training:
 
 ```powershell
-$env:NET_PRE_SAM_HQ_ROOT = "D:\path\to\SAM-HQ"
+$env:NET_PRE_SAM_HQ_ROOT = "weights/SAM-HQ"
 ```
 
+This example resolves to `TriRMS-SAM/weights/SAM-HQ/`. Relative weight paths
+are resolved from the repository root, even when Python is launched elsewhere.
+An absolute path on any drive or operating system is also accepted. No
+environment variable is needed for the default `TriRMS-SAM/SAM-HQ/` layout.
 Only the checkpoint corresponding to `--vit-scale` is required.
 
 ## Dataset Layout
 
-Pass the parent directory below through `--data-root`:
+By default, place the datasets in `TriRMS-SAM/datasets/` and run training
+from the repository root. To use another location, pass its relative or
+absolute path through `--data-root` (relative data paths use the current
+working directory):
 
 ```text
 datasets/
@@ -141,7 +149,7 @@ conda run -n test python -u train.py `
   --ce-loss-weight 0.7 `
   --dice-loss-weight 0.3 `
   --seed 3407 `
-  --data-root ../datasets
+  --data-root datasets
 ```
 
 ### Potsdam: ViT-L + MMAdapter
@@ -163,7 +171,7 @@ conda run -n test python -u train.py `
   --ce-loss-weight 0.7 `
   --dice-loss-weight 0.3 `
   --seed 3407 `
-  --data-root ../datasets
+  --data-root datasets
 ```
 
 ### WHU-OPT-SAR: ViT-B + MMAdapter
@@ -185,7 +193,7 @@ conda run -n test python -u train.py `
   --ce-loss-weight 0.7 `
   --dice-loss-weight 0.3 `
   --seed 3407 `
-  --data-root ../datasets
+  --data-root datasets
 ```
 
 Use `--peft-method lora` for MMLoRA. ViT-H experiments normally use
@@ -211,3 +219,10 @@ The repository intentionally contains only training-related source code,
 focused tests, and the minimal SAM components required by the model. Datasets,
 pretrained weights, run directories, checkpoints, and generated caches are
 excluded through `.gitignore`.
+
+`engine/data.py` configures paths and loaders for the three supported datasets.
+The root `utils.py` provides their shared dataset class, label conversion,
+image reading, and synchronized random crops/augmentation. Training losses
+and full-tile metrics are implemented in `engine/trainer.py` and
+`engine/evaluator.py`, respectively. Tests are optional development checks;
+training does not import or execute them.
