@@ -1,30 +1,36 @@
-# TriRMS-SAM
+# RSF-Seg
 
-Training code for TriRMS-SAM, a dual-modal remote-sensing semantic
-segmentation model built on SAM-HQ and UNetFormer. The repository supports
-Vaihingen (IRRG + DSM), Potsdam (RGBIR + DSM), and WHU-OPT-SAR
-(optical + SAR).
+Training code for **RSF-Seg: Relative Spatial-Frequency Conditioning for Multimodal Remote Sensing Semantic Segmentation**.
 
-## Released Architecture
+Two image patches can contain similar land-cover classes yet differ in the size and arrangement of those regions. RSF-Seg uses the relative strengths of low-, mid-, and high-frequency responses in the fused features to guide how the decoder updates each patch.
 
-The release contains one fixed model path:
+## How it works
 
-```text
-dual-modal SAM encoder
-  -> multi-scale feature fusion
-  -> HQ intermediate-feature residual projection
-  -> low/mid/high RMS descriptor at decoder stage D4
-  -> condition MLP -> gamma/beta
-  -> GroupNorm + tanh
-  -> zero-initialized alpha residual modulation
-  -> UNetFormer decoder
+A shared SAM-HQ image encoder processes the optical and auxiliary inputs with MMAdapter or MMLoRA. Multiscale feature fusion (MFF) combines the two streams at four resolutions. Intermediate feature projection (IFP) adds features from earlier encoder layers to the three coarser levels.
+
+At the coarsest stage (D4) of the UNetFormer decoder, **relative frequency-conditioned decoding (RFCD)** has two steps.
+
+1. **Relative frequency descriptor (RFD).** Split the deepest fused feature map into three spatial-frequency bands. For each channel, divide the RMS magnitude of each band by the sum across the three bands to obtain its relative contribution.
+2. **Residual conditional modulation (RCM).** An MLP maps the band ratios to a scale and bias per channel. These modulate the group-normalized decoder features. A tanh bounds the correction, and a learnable scalar initialized to zero controls the residual update.
+
+The implementation is in [UNetFormer_MMSAM.py](UNetFormer_MMSAM.py). Look for `MultiModalRMSConditionedAffine.rms_condition` for the descriptor and `MultiModalRMSConditionedAffine.forward` for the residual update.
+
+## Benchmark results
+
+The manuscript reports the following mean intersection over union (mIoU) with **ViT-H + MMAdapter**.
+
+| Dataset | Model inputs | mIoU (%) |
+|---|---|---:|
+| Vaihingen | IRRG + DSM | 85.69 |
+| Potsdam | RGB from the RGBIR imagery + DSM | 87.30 |
+| WHU-OPT-SAR | Optical + SAR | 62.14 |
+
+## Get the code
+
+```powershell
+git clone https://github.com/vladimircheng/RSF-Seg.git
+cd RSF-Seg
 ```
-
-The MRCD descriptor does not use global average pooling. Its radius is fixed
-to 2 and its MLP reduction ratio is fixed to 4. HQ projection, D4 placement,
-the complete affine modulation, and tanh are always enabled. Structural
-ablation switches, alternative MRCD variants, probes, and visualization code
-are not included.
 
 ## Tested Environment
 
@@ -73,7 +79,7 @@ checkpoint from the official [SysCV/sam-hq repository](https://github.com/SysCV/
 Place the weights in `SAM-HQ/` inside the repository root:
 
 ```text
-TriRMS-SAM/
+RSF-Seg/
   train.py
   SAM-HQ/
     sam_hq_vit_b.pth
@@ -89,15 +95,15 @@ PowerShell session before training:
 $env:NET_PRE_SAM_HQ_ROOT = "weights/SAM-HQ"
 ```
 
-This example resolves to `TriRMS-SAM/weights/SAM-HQ/`. Relative weight paths
+This example resolves to `RSF-Seg/weights/SAM-HQ/`. Relative weight paths
 are resolved from the repository root, even when Python is launched elsewhere.
 An absolute path on any drive or operating system is also accepted. No
-environment variable is needed for the default `TriRMS-SAM/SAM-HQ/` layout.
+environment variable is needed for the default `RSF-Seg/SAM-HQ/` layout.
 Only the checkpoint corresponding to `--vit-scale` is required.
 
 ## Dataset Layout
 
-By default, place the datasets in `TriRMS-SAM/datasets/` and run training
+By default, place the datasets in `RSF-Seg/datasets/` and run training
 from the repository root. To use another location, pass its relative or
 absolute path through `--data-root` (relative data paths use the current
 working directory):
